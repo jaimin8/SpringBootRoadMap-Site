@@ -25,7 +25,8 @@ are in Stats.
   phase boss fights that unlock the next phase, study streak, activity heatmap
 - **Extras:** search, bookmarks, "revise later", 5 portfolio projects with
   build steps, common error fixes, cheat sheets, 13-week plan
-- Fully responsive — works on mobile
+- Fully responsive — works on mobile (v4 fixes a header overflow that
+  stretched the page sideways on phone-width screens; verified build)
 - **Cloud sync (optional):** Google sign-in + Firestore, local-first with
   debounced writes and live updates; without Firebase config it runs
   exactly as a local-only tracker

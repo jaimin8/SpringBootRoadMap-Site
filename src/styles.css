@@ -260,3 +260,64 @@ td code { color: #7dd3fc; font-family: ui-monospace, Consolas, monospace; font-s
 @media (max-width: 760px) {
   .sync-badge { font-size: 0.82rem; padding: 3px 9px; }
 }
+
+/* ---------- Mobile overflow fix (v4) ----------
+   The live v2 header (brand + level/XP/streak/Local-only pills, all
+   nowrap, header itself not wrapping) was wider than a phone screen,
+   which stretched the whole page sideways — content clipped on the
+   left, empty space on the right, horizontal scrolling. These rules
+   make every row wrap or shrink instead of forcing page width. */
+html, body { overflow-x: clip; }
+body { overflow-wrap: break-word; }
+img { max-width: 100%; }
+a { overflow-wrap: anywhere; }
+.header { flex-wrap: wrap; max-width: 100%; }
+.brand { min-width: 0; }
+.header-stats { min-width: 0; }
+.nav { width: 100%; max-width: min(1100px, 100%); }
+.main { width: 100%; }
+.hero > *, .hero-cards > *, .topic-grid > *, .error-grid > *,
+.cheat-grid > *, .stat-grid > *, .badge-grid > * { min-width: 0; }
+.hero-text, .phase-title, .project-title { min-width: 0; }
+.level-row, .phase-progress { flex-wrap: wrap; }
+.level-row .bar, .phase-progress .bar { flex: 1 1 120px; min-width: 0; }
+.topic-grid { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.error-grid, .cheat-grid { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); }
+.stat-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); }
+.badge-grid { grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); }
+.search { flex: 1 1 min(280px, 100%); min-width: 0; }
+.code, .table-wrap, .heatmap { max-width: 100%; }
+.checklist label > span { min-width: 0; overflow-wrap: anywhere; }
+.btn { max-width: 100%; white-space: normal; }
+.sync-wrap { flex-wrap: wrap; }
+
+@media (max-width: 760px) {
+  .header { padding: 10px 14px; row-gap: 8px; }
+  .brand { font-size: 1.05rem; }
+  .header-stats { width: 100%; justify-content: flex-start; }
+  .pill, .sync-badge { font-size: 0.8rem; padding: 3px 9px; }
+  .nav { padding: 10px 14px 2px; }
+  .main { padding: 12px 14px 36px; }
+  .hero { padding: 18px; gap: 14px; }
+  .hero h1 { font-size: 1.45rem; }
+  .hero-actions .btn.big { width: 100%; text-align: center; }
+  .mini-card { padding: 12px 8px; }
+  .mini-card strong { font-size: 1.15rem; }
+  .phase { padding: 14px; }
+  .phase-head { gap: 10px; }
+  .phase-icon { font-size: 1.5rem; padding: 8px 10px; }
+  .phase-title h2 { font-size: 1.15rem; }
+  .topic-head { padding: 16px; }
+  .topic-head h1 { font-size: 1.35rem; }
+  .card { padding: 16px 14px; }
+  .toolbar { gap: 10px; }
+  .chips { width: 100%; }
+  .week-num { align-self: flex-start; }
+  .modal-backdrop { padding: 10px; }
+  .modal { width: calc(100vw - 20px); padding: 18px 16px; }
+  .footer { padding: 20px 14px 36px; }
+}
+@media (max-width: 420px) {
+  .hero-cards, .stat-grid, .badge-grid { grid-template-columns: 1fr 1fr; }
+  .header-stats .pill:first-child { display: none; }
+}
