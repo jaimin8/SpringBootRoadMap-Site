@@ -1,8 +1,11 @@
 # 🍃 Spring Boot Quest
 
 A gamified Java → Spring Boot learning roadmap with progress tracking.
-Built with React + Vite. No backend — progress is saved in your browser
-(localStorage) with export/import so you never lose it.
+Built with React + Vite. Local-first: progress is saved instantly in your
+browser (localStorage), and — once you sign in with Google — synced live
+across laptop and phone via Firebase (same project as MERN Quest, separate
+storage fields, so the two trackers never mix). Export/import JSON backups
+are in Stats.
 
 ## What's inside
 
@@ -23,6 +26,9 @@ Built with React + Vite. No backend — progress is saved in your browser
 - **Extras:** search, bookmarks, "revise later", 5 portfolio projects with
   build steps, common error fixes, cheat sheets, 13-week plan
 - Fully responsive — works on mobile
+- **Cloud sync (optional):** Google sign-in + Firestore, local-first with
+  debounced writes and live updates; without Firebase config it runs
+  exactly as a local-only tracker
 
 > Note: you do **not** need to learn old XML-based Spring first. Phase 2
 > teaches Spring's core concepts (IoC, DI, beans) inside Spring Boot.
@@ -40,31 +46,65 @@ Requires Node.js 18+.
 
 ## Deploy on Vercel
 
-1. Push this folder to a GitHub repository.
-2. On [vercel.com](https://vercel.com) → **Add New → Project** → import the repo.
-3. Framework preset: **Vite** (auto-detected). Build command `npm run build`,
-   output directory `dist`. Deploy.
-4. Every push to `main` redeploys automatically.
+This project is already live: GitHub repo `jaimin8/SpringBootRoadMap-Site`,
+deployed on Vercel at `springbootroadmap.jaiminsoni.in`. Pushing to `main`
+redeploys automatically. (Fresh setup: import the repo on
+[vercel.com](https://vercel.com) → Framework preset **Vite**, build command
+`npm run build`, output directory `dist`.)
 
 `vercel.json` already handles SPA routing.
 
-## Use your domain (jaiminsoni.in)
+## Domain
 
-Keep `jaiminsoni.in` itself for your portfolio. Put this project on a
-**subdomain**, e.g. `spring.jaiminsoni.in`:
+Live at `springbootroadmap.jaiminsoni.in` (Vercel domain + BigRock CNAME
+already set up). Keep `jaiminsoni.in` itself for your portfolio.
 
-1. In Vercel: Project → **Settings → Domains** → add `spring.jaiminsoni.in`.
-2. Vercel shows a DNS record (usually a CNAME). Add exactly that record in
-   BigRock → your domain → DNS management:
-   - Type: `CNAME`, Host: `spring`, Value: the target Vercel shows.
-3. Wait for DNS to verify (minutes to a few hours). HTTPS is automatic.
+## Cloud sync setup (Firebase — same project as MERN Quest)
+
+Sync reuses the existing Firebase project (`quest-sync`) and the same Google
+account as MERN Quest. Spring progress lives in your Firestore document
+under separate fields (`springProgress` / `springUpdatedAt`) with merge
+writes, so it can never overwrite MERN Quest's `progress` field. The
+existing owner-only Firestore rule on `users/{uid}` already covers it —
+**no rule changes needed**.
+
+To switch it on (one time):
+
+1. **Vercel env vars:** in the Spring Boot Quest Vercel project →
+   **Settings → Environment Variables**, add the same 6 values already used
+   in the MERN Quest project: `VITE_FIREBASE_API_KEY`,
+   `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`,
+   `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`,
+   `VITE_FIREBASE_APP_ID` (see `.env.example`). Apply to Production.
+2. **Authorised domain:** Firebase Console → project `quest-sync` →
+   **Authentication → Settings → Authorised domains** → add
+   `springbootroadmap.jaiminsoni.in` (Google sign-in is blocked on
+   domains not listed here).
+3. **Push** this code to `jaimin8/SpringBootRoadMap-Site` — Vercel
+   auto-deploys. (Env vars only take effect on a new deployment, so add
+   them before/with this push; if you add them after, redeploy once.)
+4. **Sign in first on the laptop** (where your existing progress is) with
+   the same Google account as MERN Quest — your local progress uploads,
+   nothing is wiped. Then open the site on your phone, sign in with the
+   same account, and check the **☁️ Synced ✓** badge and that progress
+   matches. Tick a sub-topic on one device; it should appear on the other
+   within a few seconds.
+
+How it behaves: localStorage is written instantly (works offline, badge
+shows 📴), Firestore writes are debounced ~1.5s, other devices update live,
+and when both sides changed, the later update wins. Signing out keeps the
+local copy on that device.
+
+For local dev, copy `.env.example` to `.env` with the real values
+(`.env` is git-ignored — never commit it).
 
 ## Your progress data
 
-- Stored in the browser's localStorage under `spring-boot-quest-v1`.
-- Different browser/device = different progress. Use **Stats → Export**
-  to download a JSON backup and **Import** to restore it anywhere.
-- Clearing browser site data deletes progress — export first!
+- Cached in the browser's localStorage under `spring-boot-quest-v1`
+  (unchanged — existing progress carries over and uploads on first sign-in).
+- Signed in: synced to Firestore as described above.
+- **Stats → Export** downloads a JSON backup; **Import** restores it
+  anywhere. Export before a reset — a signed-in reset syncs everywhere.
 
 ## Customize
 

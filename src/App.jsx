@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PROJECTS, ERRORS, CHEATS, SCHEDULE, BADGES, LEVELS } from './data.js'
 import { PHASES } from './curriculum.js'
+import {
+  firebaseConfigured, subscribeAuth, signInWithGoogle, signOutUser,
+  loadCloudProgress, saveCloudProgress, listenCloudProgress,
+} from './firebase.js'
 
 const KEY = 'spring-boot-quest-v1'
+const META_KEY = 'spring-boot-quest-v1-meta'
 const XP = { sub: 10, problem: 25, quiz: 20, boss: 100 }
 const ALL_TOPICS = PHASES.flatMap((p) => p.topics.map((t) => ({ ...t, phase: p })))
 const TOTAL_XP = ALL_TOPICS.reduce((n, t) => n + t.subs.length * XP.sub + t.problems.length * XP.problem + XP.quiz, 0) + PHASES.length * XP.boss
@@ -17,6 +22,52 @@ function loadState() {
     if (raw) return { ...emptyState(), ...JSON.parse(raw) }
   } catch { /* ignore */ }
   return emptyState()
+}
+function loadMeta() {
+  try { return JSON.parse(localStorage.getItem(META_KEY)) || {} } catch { return {} }
+}
+const stateHash = (st) => JSON.stringify(st)
+const hasProgress = (st) => Boolean(st) && (
+  Object.values(st.done || {}).some(Boolean) ||
+  Object.values(st.solved || {}).some(Boolean) ||
+  Object.values(st.quiz || {}).some(Boolean) ||
+  Object.values(st.bosses || {}).some(Boolean) ||
+  Object.values(st.bookmarks || {}).some(Boolean) ||
+  Object.values(st.revise || {}).some(Boolean) ||
+  Object.values(st.notes || {}).some((v) => v && String(v).trim()) ||
+  Object.values(st.studyMins || {}).some((v) => v > 0))
+// First sign-in on a device that already has pre-sync progress (no meta
+// timestamp yet) while the cloud already has progress from another device:
+// union-merge the ticked items instead of letting either side wipe the
+// other. Normal synced devices never take this path — later-updated wins.
+function mergeProgress(local, cloud) {
+  const orMap = (a = {}, b = {}) => {
+    const out = { ...a }
+    for (const [k, v] of Object.entries(b)) out[k] = Boolean(out[k] || v)
+    return out
+  }
+  const maxMap = (a = {}, b = {}) => {
+    const out = { ...a }
+    for (const [k, v] of Object.entries(b)) out[k] = Math.max(out[k] || 0, v || 0)
+    return out
+  }
+  const notes = { ...(local.notes || {}) }
+  for (const [k, v] of Object.entries(cloud.notes || {})) {
+    if (v && String(v).trim()) notes[k] = v // cloud note wins, local-only notes kept
+  }
+  return {
+    ...emptyState(), ...cloud,
+    done: orMap(local.done, cloud.done),
+    solved: orMap(local.solved, cloud.solved),
+    quiz: orMap(local.quiz, cloud.quiz),
+    bosses: orMap(local.bosses, cloud.bosses),
+    bookmarks: orMap(local.bookmarks, cloud.bookmarks),
+    revise: orMap(local.revise, cloud.revise),
+    unlocked: orMap(local.unlocked, cloud.unlocked),
+    activity: maxMap(local.activity, cloud.activity),
+    studyMins: maxMap(local.studyMins, cloud.studyMins),
+    notes,
+  }
 }
 const dateKey = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -62,6 +113,15 @@ function computeStats(s) {
 export default function App() {
   const [state, setState] = useState(loadState)
   const [view, setView] = useState('map') // map | topic | projects | errors | cheats | schedule | stats
+  const [user, setUser] = useState(null)
+  const [syncStatus, setSyncStatus] = useState(firebaseConfigured ? 'signed-out' : 'local')
+  const stateRef = useRef(state)
+  const userRef = useRef(null)
+  const localUpdatedAt = useRef(loadMeta().updatedAt || 0)
+  const lastSyncedHash = useRef(null)
+  const applyingRemote = useRef(false)
+  const firstSave = useRef(true)
+  const writeTimer = useRef(null)
   const [topicId, setTopicId] = useState(null)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
@@ -74,7 +134,116 @@ export default function App() {
   const prevBadges = useRef(new Set(earnedBadges.map((b) => b.id)))
   const prevLevel = useRef(stats.level.name)
 
-  useEffect(() => { localStorage.setItem(KEY, JSON.stringify(state)) }, [state])
+  const scheduleCloudWrite = () => {
+    if (!firebaseConfigured || !userRef.current) return
+    clearTimeout(writeTimer.current)
+    writeTimer.current = setTimeout(async () => {
+      const uid = userRef.current?.uid
+      if (!uid) return
+      if (!navigator.onLine) { setSyncStatus('offline'); return }
+      setSyncStatus('syncing')
+      try {
+        lastSyncedHash.current = stateHash(stateRef.current)
+        await saveCloudProgress(uid, stateRef.current)
+        setSyncStatus('synced')
+      } catch {
+        setSyncStatus(navigator.onLine ? 'error' : 'offline')
+      }
+    }, 1500)
+  }
+
+  // Local-first save: localStorage instantly, Firestore debounced.
+  useEffect(() => {
+    stateRef.current = state
+    localStorage.setItem(KEY, JSON.stringify(state))
+    if (firstSave.current) { firstSave.current = false; return }
+    if (applyingRemote.current) { applyingRemote.current = false; return }
+    localUpdatedAt.current = Date.now()
+    localStorage.setItem(META_KEY, JSON.stringify({ updatedAt: localUpdatedAt.current }))
+    scheduleCloudWrite()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state])
+
+  // Auth + cloud load/merge + live listener.
+  useEffect(() => {
+    if (!firebaseConfigured) return undefined
+    let unlisten = null
+    const applyRemote = (progress, updatedAtMs) => {
+      applyingRemote.current = true
+      lastSyncedHash.current = stateHash(progress)
+      localUpdatedAt.current = updatedAtMs || Date.now()
+      localStorage.setItem(META_KEY, JSON.stringify({ updatedAt: localUpdatedAt.current }))
+      setState({ ...emptyState(), ...progress })
+    }
+    const uploadLocal = async (uid, local) => {
+      lastSyncedHash.current = stateHash(local)
+      await saveCloudProgress(uid, local)
+      localUpdatedAt.current = Date.now()
+      localStorage.setItem(META_KEY, JSON.stringify({ updatedAt: localUpdatedAt.current }))
+    }
+    const unsubAuth = subscribeAuth(async (u) => {
+      userRef.current = u
+      setUser(u)
+      if (unlisten) { unlisten(); unlisten = null }
+      if (!u) { setSyncStatus('signed-out'); return }
+      setSyncStatus('syncing')
+      try {
+        const cloud = await loadCloudProgress(u.uid)
+        const local = stateRef.current
+        const preSyncLocal = localUpdatedAt.current === 0 && hasProgress(local)
+        if (cloud?.progress && hasProgress(cloud.progress) && preSyncLocal) {
+          // Both sides have progress and this device never synced before:
+          // merge so neither side's work is wiped, then upload the merge.
+          const merged = mergeProgress(local, cloud.progress)
+          applyRemote(merged, Date.now())
+          await uploadLocal(u.uid, merged)
+        } else if (cloud?.progress && cloud.updatedAtMs > localUpdatedAt.current && !preSyncLocal) {
+          applyRemote(cloud.progress, cloud.updatedAtMs) // cloud newer wins
+        } else if (hasProgress(local) || localUpdatedAt.current > 0) {
+          // First-login migration / local newer: upload local, never wipe it.
+          // (A fresh empty device uploads nothing, so signing in on the
+          // phone first can't overwrite the laptop's existing progress.)
+          await uploadLocal(u.uid, local)
+        }
+        setSyncStatus(navigator.onLine ? 'synced' : 'offline')
+      } catch {
+        setSyncStatus(navigator.onLine ? 'error' : 'offline')
+      }
+      unlisten = listenCloudProgress(u.uid, (cloud) => {
+        if (!cloud?.progress || cloud.pending) return
+        const hash = stateHash(cloud.progress)
+        if (hash === lastSyncedHash.current || hash === stateHash(stateRef.current)) return
+        // Never let a remote copy wipe pre-sync local progress on this device.
+        if (localUpdatedAt.current === 0 && hasProgress(stateRef.current)) return
+        if (cloud.updatedAtMs > localUpdatedAt.current) {
+          applyRemote(cloud.progress, cloud.updatedAtMs)
+          setSyncStatus('synced')
+          setToast('☁️ Progress synced from another device')
+        }
+      }, () => setSyncStatus(navigator.onLine ? 'error' : 'offline'))
+    })
+    const onOnline = () => { if (userRef.current) scheduleCloudWrite() }
+    const onOffline = () => { if (userRef.current) setSyncStatus('offline') }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      unsubAuth()
+      if (unlisten) unlisten()
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const doSignInGoogle = async () => {
+    setSyncStatus('signing-in')
+    try { await signInWithGoogle() }
+    catch { setSyncStatus('signed-out'); setToast('⚠️ Sign-in failed or was cancelled') }
+  }
+  const doSignOut = async () => {
+    await signOutUser() // local copy stays on this device
+    setToast('Signed out — progress kept on this device')
+  }
   useEffect(() => {
     const fresh = earnedBadges.filter((b) => !prevBadges.current.has(b.id))
     if (fresh.length && prevBadges.current.size >= 0 && state.doneSubs !== undefined) {
@@ -157,6 +326,7 @@ export default function App() {
           <span className="pill" title="Level">{stats.level.icon} {stats.level.name}</span>
           <span className="pill xp" title="Experience points">⚡ {stats.xp} XP</span>
           <span className="pill" title="Study streak">🔥 {stats.streak}d</span>
+          <SyncBadge status={syncStatus} user={user} onSignIn={doSignInGoogle} onSignOut={doSignOut} />
         </div>
       </header>
 
@@ -175,7 +345,7 @@ export default function App() {
             state={state} stats={stats} search={search} setSearch={setSearch}
             filter={filter} setFilter={setFilter} openTopic={openTopic}
             phaseUnlocked={phaseUnlocked} continueTopic={continueTopic}
-            levelProgress={levelProgress}
+            levelProgress={levelProgress} user={user}
             onBoss={setBossPhase}
             onUnlockAnyway={(pid) => update((s) => ({ ...s, unlocked: { ...s.unlocked, [pid]: true } }))}
           />
@@ -189,12 +359,16 @@ export default function App() {
         {view === 'schedule' && <ScheduleView />}
         {view === 'stats' && (
           <StatsView state={state} stats={stats} earnedBadges={earnedBadges} update={update}
-            exportProgress={exportProgress} fileRef={fileRef} importProgress={importProgress} setToast={setToast} />
+            exportProgress={exportProgress} fileRef={fileRef} importProgress={importProgress} setToast={setToast}
+            user={user} syncStatus={syncStatus} onSignIn={doSignInGoogle} onSignOut={doSignOut} />
         )}
       </main>
 
       <footer className="footer">
-        Spring Boot Quest · Java → Spring Boot, one quest at a time · Progress saves in your browser — export it from Stats to keep it safe.
+        Spring Boot Quest · Java → Spring Boot, one quest at a time ·
+        {firebaseConfigured
+          ? ' Sign in to sync progress across laptop and phone; export from Stats as backup.'
+          : ' Local only — add Firebase config to sync across devices (see README).'}
       </footer>
 
       {bossPhase && (
@@ -207,6 +381,23 @@ export default function App() {
           }} />
       )}
     </div>
+  )
+}
+
+function SyncBadge({ status, user, onSignIn, onSignOut }) {
+  if (!firebaseConfigured) return <span className="sync-badge" title="Add Firebase config to sync across devices">💾 Local only</span>
+  if (status === 'signing-in') return <span className="sync-badge">Signing in…</span>
+  if (!user) return <button className="btn small primary" onClick={onSignIn}>Sign in with Google</button>
+  const label = { synced: '☁️ Synced ✓', syncing: '☁️ Syncing…', offline: '📴 Offline (will sync)', error: '⚠️ Sync error' }[status] || '☁️ Synced ✓'
+  return (
+    <span className="sync-wrap">
+      {user.photoURL && (
+        <img className="user-avatar" src={user.photoURL} alt="" referrerPolicy="no-referrer"
+          title={user.displayName || user.email || ''} />
+      )}
+      <span className="sync-badge" title={user.email || ''}>{label}</span>
+      <button className="link-btn" onClick={onSignOut}>Sign out</button>
+    </span>
   )
 }
 
@@ -231,7 +422,16 @@ function ProgressBar({ value, color }) {
   )
 }
 
-function MapView({ state, stats, search, setSearch, filter, setFilter, openTopic, phaseUnlocked, continueTopic, levelProgress, onBoss, onUnlockAnyway }) {
+function MapView({ state, stats, search, setSearch, filter, setFilter, openTopic, phaseUnlocked, continueTopic, levelProgress, onBoss, onUnlockAnyway, user }) {
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
+  // Name from the signed-in account: Google profile name first, then the
+  // part of the email before @ (cleaned up). No greeting when signed out.
+  const rawName = user?.displayName?.trim()
+    || user?.email?.split('@')[0]?.replace(/[._-]+/g, ' ').replace(/\d+$/, '').trim()
+  const firstName = rawName
+    ? rawName.split(/\s+/)[0].replace(/^./, (c) => c.toUpperCase())
+    : null
   const q = search.trim().toLowerCase()
   const matches = (t) => {
     if (filter === 'bookmarked' && !state.bookmarks[t.id]) return false
@@ -245,6 +445,7 @@ function MapView({ state, stats, search, setSearch, filter, setFilter, openTopic
     <>
       <section className="hero">
         <div className="hero-text">
+          {firstName && <p className="greeting">{greeting}, {firstName} 👋</p>}
           <h1>Java → Spring Boot, as a quest 🍃</h1>
           <p>Proper sequence: setup → Core Java from basics → Maven + first Boot project → Spring core
              concepts → HTTP/REST APIs → SQL/JPA → Security + JWT → testing & deployment → portfolio
@@ -578,7 +779,7 @@ function TopicView({ topic, state, update, openTopic, go, setToast }) {
         <textarea className="notes" rows={5} placeholder="Write what confused you, the fix, and one line you will remember in the interview…"
           value={state.notes[topic.id] || ''}
           onChange={(e) => update((s) => ({ ...s, notes: { ...s.notes, [topic.id]: e.target.value } }))} />
-        <p className="muted small">Saved automatically in your browser.</p>
+        <p className="muted small">Saved automatically — in this browser, and to your account when signed in.</p>
       </section>
 
       <nav className="topic-nav">
@@ -701,7 +902,7 @@ function ScheduleView() {
   )
 }
 
-function StatsView({ state, stats, earnedBadges, update, exportProgress, fileRef, importProgress, setToast }) {
+function StatsView({ state, stats, earnedBadges, update, exportProgress, fileRef, importProgress, setToast, user, syncStatus, onSignIn, onSignOut }) {
   const today = dateKey()
   const heatDays = Array.from({ length: 84 }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() - (83 - i))
@@ -773,16 +974,35 @@ function StatsView({ state, stats, earnedBadges, update, exportProgress, fileRef
       </section>
 
       <section className="card">
-        <h2>💾 Your progress data</h2>
-        <p className="muted">Progress is stored only in this browser (localStorage). Export regularly —
-          especially before clearing browser data or switching devices. Import restores everything.</p>
+        <h2>☁️ Cloud sync & your progress data</h2>
+        {!firebaseConfigured && (
+          <p className="optional-note">💾 <strong>Local only — add Firebase config to sync</strong> across laptop and phone.
+            Steps are in the README (same Firebase project + env vars as MERN Quest). Until then, progress lives in this browser only.</p>
+        )}
+        {firebaseConfigured && !user && (
+          <>
+            <p className="muted">Sign in once with the same Google account as MERN Quest and your Spring
+              progress syncs live between laptop and phone. First sign-in uploads this device's
+              progress — it never wipes it. (Spring progress is stored separately from MERN progress.)</p>
+            <div className="data-actions">
+              <button className="btn primary" onClick={onSignIn}>Sign in with Google</button>
+            </div>
+          </>
+        )}
+        {firebaseConfigured && user && (
+          <p className="muted">Signed in as <strong>{user.email || user.displayName || 'your account'}</strong> ·{' '}
+            {{ synced: '☁️ Synced ✓', syncing: '☁️ Syncing…', offline: '📴 Offline — will sync when back online', error: '⚠️ Sync error — check connection/rules' }[syncStatus] || '☁️ Synced ✓'}
+            {' '}· <button className="link-btn" onClick={onSignOut}>Sign out</button> (local copy stays on this device)</p>
+        )}
+        <p className="muted">Progress is cached instantly in this browser (localStorage) and, when signed in,
+          synced to your private Firestore document. Export a JSON backup regularly — Import restores everything.</p>
         <div className="data-actions">
           <button className="btn primary" onClick={exportProgress}>⬇️ Export progress JSON</button>
           <button className="btn" onClick={() => fileRef.current?.click()}>⬆️ Import progress</button>
           <input ref={fileRef} type="file" accept="application/json" hidden
             onChange={(e) => e.target.files[0] && importProgress(e.target.files[0])} />
           <button className="btn danger" onClick={() => {
-            if (window.confirm('Reset ALL progress? Export first if unsure.')) {
+            if (window.confirm('Reset ALL progress? Export first if unsure. If signed in, the reset syncs to your other devices too.')) {
               update(() => emptyState()); setToast('Progress reset')
             }
           }}>Reset all</button>

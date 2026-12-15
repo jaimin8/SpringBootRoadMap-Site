@@ -249,3 +249,14 @@ td code { color: #7dd3fc; font-family: ui-monospace, Consolas, monospace; font-s
   .badge-grid { grid-template-columns: 1fr 1fr; }
 }
 .phase-outcome { color: #bbf7d0 !important; font-size: 0.95rem; }
+
+/* ---------- Cloud sync (Firebase) ---------- */
+.header { flex-wrap: wrap; }
+.sync-badge { background: var(--card2); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 0.9rem; white-space: nowrap; }
+.sync-wrap { display: inline-flex; align-items: center; gap: 8px; }
+.user-avatar { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--border); object-fit: cover; }
+.greeting { margin: 0 0 4px; color: var(--green); font-weight: 700; }
+.optional-note { background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.45); border-radius: 12px; padding: 10px 14px; }
+@media (max-width: 760px) {
+  .sync-badge { font-size: 0.82rem; padding: 3px 9px; }
+}
